@@ -1,0 +1,6 @@
+{
+  "appid": "wx_your_appid",
+  "secret": "your_appsecret",
+  "stableToken": false,
+  "timeoutMs": 30000
+}

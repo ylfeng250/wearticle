@@ -1,0 +1,25 @@
+{
+  "name": "wearticle",
+  "version": "1.0.0",
+  "description": "Node.js CLI for WeChat Official Account media, draft & mass messaging APIs",
+  "type": "module",
+  "bin": {
+    "wearticle": "./bin/wearticle.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "wechat",
+    "weixin",
+    "mp",
+    "cli",
+    "draft",
+    "media",
+    "mass-message"
+  ],
+  "license": "MIT"
+}
