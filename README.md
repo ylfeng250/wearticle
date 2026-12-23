@@ -1,6 +1,10 @@
 # wearticle
 
-基于 Node.js（零第三方依赖）的微信公众号 CLI 工具，封装了微信公众平台的**图片与素材上传 (`media` / `material`)**、**草稿箱 (`draft`)** 与**群发消息 (`message/mass`)** 核心接口（不含已禁用的 `freepublish` 接口）。
+基于 Node.js（零第三方依赖）的微信公众号 CLI 与 AI Agent 写作/排版/归档工具集，涵盖：
+
+- **微信公众号 API CLI（`bin/wearticle.js`）**：封装**图片与素材上传 (`media` / `material`)**、**草稿箱 (`draft`)** 与**群发消息 (`message/mass`)** 核心接口（不含已禁用的 `freepublish` 接口）。
+- **Markdown → 微信内联 HTML 排版器（`.agents/skills/wx-publish-article/scripts/md2wx.mjs`）**：内置**「朱砂人文」（`--theme cinnabar`，默认）**与**「橄榄绿技术博客」（`--theme olive`）**双主题、完整微信暗黑模式双保险适配、自动字数与阅读时长估算，以及文首 `## 1 分钟速览` 导读卡。
+- **内置 Agent Skills（`.agents/skills/`）**：开箱即用的 [`wx-publish-article`](.agents/skills/wx-publish-article/SKILL.md)（发文推送）与 [`wx-blog-archive`](.agents/skills/wx-blog-archive/SKILL.md)（历史文章查重、索引同步与 GitHub 归档）双技能，适配 T3 Code、Claude Code、Codex、Cursor 等支持 `AGENTS.md` / Skills 的 AI 工具。
 
 参考 [wewrite](https://github.com/imraywang/wewrite) 的微信接口调用实践，内置了 `access_token` 本地缓存（提前 5 分钟刷新）、token 过期自动重试（`40001`/`40014`/`42001`）、原生 UTF-8 JSON 编码、multipart 图片上传、请求超时控制，以及面向脚本的 `--json` 和 `--dry-run` 模式。
 
@@ -99,6 +103,156 @@ export WECHAT_STABLE_TOKEN=true
 | `WECHAT_TIMEOUT_MS` | HTTP 请求超时时间（毫秒） | `30000` |
 | `WECHAT_API_BASE` | 微信 API 基础地址（用于代理或测试） | `https://api.weixin.qq.com` |
 | `WEARTICLE_CONFIG` | 默认配置文件路径 | `./config.json` |
+| `WX_BLOG_REPO` | 历史文章归档仓库路径（供 `sync-archive.mjs` 使用） | `../wx_blog` |
+
+---
+
+## 实战案例与完整工作流
+
+下面给出三种最常用的落地方式，可直接复制运行。
+
+### 案例一：Markdown 排版 → 上传配图 → 推送草稿箱（完整端到端）
+
+假设你写好了一篇带 `## 1 分钟速览` 和本地配图的技术文章 `article.md`：
+
+```markdown
+---
+title: "为什么把 CLI 和 MCP 开放给 Agent 是必然趋势？"
+author: "你的笔名"
+date: "2026-12-23"
+digest: "从界面摩擦到接口标准，拆解 Agent 时代平台产品层的三次迁移。"
+---
+
+# 为什么把 CLI 和 MCP 开放给 Agent 是必然趋势？
+
+## 1 分钟速览
+
+- **核心结论**：把用户锁在 GUI 里守不住产品层，反而会被视觉 Agent 绕过。
+- **平台分化**：按席位收费的流程工具焦虑封闭，掌握网络效应与履约闭环的平台积极开放。
+- **新战场**：审批与审计台（HITL）、Agent 体验（AX）与结果定价。
+
+---
+
+## 一、死守 GUI 为什么守不住产品层？
+
+正文内容……支持行内代码 `html_render`、**重点强调**以及本地配图：
+
+![两类平台的底牌与态度分化](001-platform-matrix.png)
+
+## 写在最后
+
+把标准接口打磨到极致，本身就是新的护城河。
+```
+
+#### 第 1 步：验证凭证与提取文章元信息（含自动估算字数与阅读时长）
+
+```bash
+# 1. 检查凭证与出口 IP 白名单
+node bin/wearticle.js token
+
+# 2. 提取元数据（wordCount / readingMinutes / 待上传本地图片清单）
+node .agents/skills/wx-publish-article/scripts/md2wx.mjs ./article.md --theme olive --json
+```
+
+#### 第 2 步：上传正文配图并生成微信内联 HTML
+
+```bash
+# 1. 上传正文配图到微信图床（不占永久素材额度）
+IMG_URL=$(node bin/wearticle.js media upload-img ./001-platform-matrix.png --json | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).url)")
+
+# 2. 生成本地路径 -> 微信图床 URL 映射表
+cat > /tmp/img-map.json <<EOF
+{
+  "001-platform-matrix.png": "${IMG_URL}"
+}
+EOF
+
+# 3. 转为微信兼容内联 HTML（无 <style> 标签，完整适配浅色 + 微信暗黑模式）
+#    - 默认朱砂人文风格：--theme cinnabar
+#    - 技术深拆博客风格：--theme olive
+#    - 如需关闭自动字数/阅读时长条：追加 --no-reading-meta
+node .agents/skills/wx-publish-article/scripts/md2wx.mjs ./article.md \
+  --theme olive \
+  --image-map /tmp/img-map.json \
+  -o /tmp/article.html
+```
+
+#### 第 3 步：`--dry-run` 预检、推送草稿并回查校验
+
+```bash
+# 1. 先 dry-run 校验请求体（不发起真实网络请求）
+node bin/wearticle.js draft add \
+  --title "为什么把 CLI 和 MCP 开放给 Agent 是必然趋势？" \
+  --author "你的笔名" \
+  --digest "从界面摩擦到接口标准，拆解 Agent 时代平台产品层的三次迁移。" \
+  --content-file /tmp/article.html \
+  --cover ./cover.png \
+  --open-comment \
+  --dry-run
+
+# 2. 正式创建草稿（自动上传 2.35:1 封面为永久素材并写入草稿箱）
+DRAFT_ID=$(node bin/wearticle.js draft add \
+  --title "为什么把 CLI 和 MCP 开放给 Agent 是必然趋势？" \
+  --author "你的笔名" \
+  --digest "从界面摩擦到接口标准，拆解 Agent 时代平台产品层的三次迁移。" \
+  --content-file /tmp/article.html \
+  --cover ./cover.png \
+  --open-comment \
+  --json | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).media_id)")
+
+# 3. 回查校验：确认中文标题、封面与所有图片均落盘 mmbiz.qpic.cn
+node bin/wearticle.js draft get "$DRAFT_ID"
+
+# 4. 清理临时文件
+rm -f /tmp/img-map.json /tmp/article.html
+```
+
+随后前往 [微信公众平台](https://mp.weixin.qq.com) 草稿箱预览并手动发布即可。
+
+---
+
+### 案例二：配合 AI Coding Agent 自动化「写作 → 排版预览 → 推草稿 → 归档」
+
+本仓库自带 [`AGENTS.md`](AGENTS.md) 与两个 Agent Skill：
+
+| Skill | 路径 | 职责 |
+| --- | --- | --- |
+| `wx-publish-article` | [`.agents/skills/wx-publish-article/SKILL.md`](.agents/skills/wx-publish-article/SKILL.md) | Markdown 双主题转微信 HTML、文首字数/阅读时长 + `1 分钟速览` 导读卡、配图上传、草稿创建/更新与回查校验 |
+| `wx-blog-archive` | [`.agents/skills/wx-blog-archive/SKILL.md`](.agents/skills/wx-blog-archive/SKILL.md) | 历史文章查重、Markdown 与 `.assets/` 配图落盘、同步 `INDEX.md` / `articles.json`、校验并推送 GitHub |
+
+在 T3 Code / Claude Code / Codex / Cursor 中打开本仓库目录后，可直接用自然语言驱动完整闭环：
+
+```text
+# 场景 1：整理技术长文 + 切换橄榄绿主题并预览
+"把这份源码分析稿整理成公众号文章，使用橄榄绿技术博客配色，在开头加上 1 分钟速览和字数/阅读时长估算，把多 Provider 适配表做成高清卡片图，先生成浅色/微信暗黑双模式预览给我看。"
+
+# 场景 2：确认无误后一键推送草稿箱并归档 GitHub
+"排版没问题，生成一张 2.35:1 封面图，上传配图推送到公众号草稿箱回查，然后同步归档到 wx_blog 并推送到 GitHub。"
+
+# 场景 3：公众号后台手动发布后回填永久链接
+"这篇文章已正式发布，永久链接是 https://mp.weixin.qq.com/s/xxxxxx，帮我回填到 wx_blog 的 source 字段并推送。"
+```
+
+---
+
+### 案例三：历史文章查重、归档同步与一致性校验 (`sync-archive.mjs`)
+
+如果你同时维护一个 Markdown 历史文章归档库（默认位于同级目录 `../wx_blog`，或通过 `WX_BLOG_REPO=/path/to/your_blog` 指定）：
+
+```bash
+# 1. 选题前检索历史文章，避免撞题或查找可引用的历史内链
+node .agents/skills/wx-blog-archive/scripts/sync-archive.mjs search "MCP" --limit 10
+
+# 2. 将新文章落盘至 ../wx_blog/YYYY/MM/YYYY-MM-DD-标题.md 后，自动更新 INDEX.md 与 articles.json
+node .agents/skills/wx-blog-archive/scripts/sync-archive.mjs sync \
+  --upsert "2026/12/2026-12-23-文章标题.md" \
+  --digest "一句话文章摘要"
+
+# 3. 提交前做只读完整性校验（检查漏录、死链、缺失本地配图与 tempkey 临时链接泄露）
+node .agents/skills/wx-blog-archive/scripts/sync-archive.mjs check
+```
+
+> 排版配色、暗黑模式映射、宽表转图与文首导读卡完整规范详见 [`.agents/skills/wx-publish-article/references/cinnabar-style.md`](.agents/skills/wx-publish-article/references/cinnabar-style.md)。
 
 ---
 
@@ -364,3 +518,7 @@ wearticle mass delete --url "https://mp.weixin.qq.com/s/xxxx" --article-idx 0 --
 ```bash
 npm test
 ```
+
+测试覆盖：
+- CLI 配置优先级、`access_token` 缓存与 40001 自动重试、`/cgi-bin/stable_token`、`media` / `draft` / `mass` 全命令及子进程 `--dry-run`（[`test/wearticle.test.js`](test/wearticle.test.js)）
+- `md2wx.mjs` 朱砂人文/橄榄绿双主题、暗黑模式属性注入、`## 1 分钟速览` 导读卡与字数/阅读时长估算、表格反引号内 `|` 与 `\|` 转义、公众号内链与外链脚注（[`test/md2wx.test.js`](test/md2wx.test.js)）
